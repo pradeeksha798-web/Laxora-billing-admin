@@ -6,7 +6,9 @@ import { formatMoney, formatDate } from "@/lib/format";
 export type CashTxn = {
   id: string;
   date: string;
-  kind: "RECEIPT" | "PAYMENT" | "EXPENSE" | "DEPOSIT" | "WITHDRAWAL";
+  // Indian calendar day (older API builds do not send it).
+  day?: string;
+  kind: "RECEIPT" | "PAYMENT" | "EXPENSE" | "DEPOSIT" | "WITHDRAWAL" | "OPENING";
   book: "CASH" | "BANK" | "TRANSFER";
   method: string;
   party: string | null;
@@ -24,6 +26,8 @@ export type CashTxn = {
 
 export type CashDay = {
   day: string;
+  // Opening cash the shop entered for this day, if any.
+  cashSet?: number | null;
   inCash: number;
   inBank: number;
   outCash: number;
@@ -55,6 +59,7 @@ const kindLabel: Record<CashTxn["kind"], string> = {
   EXPENSE: "Expense",
   DEPOSIT: "Deposit to bank",
   WITHDRAWAL: "Withdrawn from bank",
+  OPENING: "Opening cash",
 };
 const kindClass: Record<CashTxn["kind"], string> = {
   RECEIPT: "bg-green-50 text-green-800",
@@ -62,10 +67,19 @@ const kindClass: Record<CashTxn["kind"], string> = {
   EXPENSE: "bg-amber-50 text-amber-800",
   DEPOSIT: "bg-blue-50 text-blue-800",
   WITHDRAWAL: "bg-blue-50 text-blue-800",
+  OPENING: "bg-violet-50 text-violet-800",
 };
 
 const time = (iso: string) =>
   new Date(iso).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
+
+const dayOf = (t: CashTxn) => t.day ?? t.date.slice(0, 10);
+// Entries that belong in the cash or the bank book. An opening moves no money
+// but resets the cash balance, so the cash book has to show it.
+const inBook = (t: CashTxn, book: "CASH" | "BANK") =>
+  book === "CASH"
+    ? t.cashIn > 0 || t.cashOut > 0 || t.kind === "OPENING"
+    : t.bankIn > 0 || t.bankOut > 0;
 
 // One line of "what this movement was", built from party, bill, purpose and
 // notes — so a row reads like "TEENA · Bill 26-27700 · Customer Receipt".
@@ -106,7 +120,7 @@ export default function CashBookView(p: Props) {
   const byDay = useMemo(() => {
     const m = new Map<string, CashTxn[]>();
     for (const t of p.transactions) {
-      const k = t.date.slice(0, 10);
+      const k = dayOf(t);
       const list = m.get(k) ?? [];
       list.push(t);
       m.set(k, list);
@@ -125,9 +139,7 @@ export default function CashBookView(p: Props) {
 
   // Transaction-level rows for the cash or bank book.
   const bookRows = (book: "CASH" | "BANK") =>
-    p.transactions.filter((t) =>
-      book === "CASH" ? t.cashIn > 0 || t.cashOut > 0 : t.bankIn > 0 || t.bankOut > 0
-    );
+    p.transactions.filter((t) => inBook(t, book));
 
   const fileStem = `${p.shop.replace(/[^\w]+/g, "-")}-${p.periodLabel.replace(/[^\w]+/g, "-")}`;
 
@@ -136,9 +148,9 @@ export default function CashBookView(p: Props) {
       const rows: (string | number)[][] = [
         [`${p.shop} — Daily Cash Book — ${p.periodLabel}`],
         [],
-        ["Date", "Cash In", "Cash Out", "Cash Balance", "Bank In", "Bank Out", "Bank Balance", "Cash → Bank", "Bank → Cash"],
+        ["Date", "Cash In", "Cash Out", "Cash Balance", "Bank In", "Bank Out", "Bank Balance", "Cash → Bank", "Bank → Cash", "Opening cash entered"],
         ["Opening balance", "", "", p.openingCash, "", "", p.openingBank, "", ""],
-        ...p.days.map((d) => [d.day, d.inCash, d.outCash, d.cashBalance, d.inBank, d.outBank, d.bankBalance, d.toBank, d.toCash]),
+        ...p.days.map((d) => [d.day, d.inCash, d.outCash, d.cashBalance, d.inBank, d.outBank, d.bankBalance, d.toBank, d.toCash, d.cashSet ?? ""]),
         [
           "Total / Closing",
           sum(p.days, "inCash"),
@@ -165,7 +177,7 @@ export default function CashBookView(p: Props) {
       ["Date", "Time", "Type", "Particulars", "Mode", "In", "Out", "Balance"],
       ["Opening balance", "", "", "", "", "", "", book === "CASH" ? p.openingCash : p.openingBank],
       ...rows.map((t) => [
-        t.date.slice(0, 10),
+        dayOf(t),
         time(t.date),
         kindLabel[t.kind],
         particulars(t),
@@ -337,6 +349,11 @@ function DayRows({
           <span className="ml-2 text-xs font-normal text-gray-400">
             {txns.length} {txns.length === 1 ? "entry" : "entries"}
           </span>
+          {d.cashSet != null && (
+            <div className="ml-5 text-xs font-normal text-violet-700">
+              Opening cash entered: {formatMoney(d.cashSet)}
+            </div>
+          )}
         </td>
         <td className="table-td text-right text-green-700">{d.inCash ? `+${formatMoney(d.inCash)}` : "—"}</td>
         <td className="table-td text-right text-red-600">{d.outCash ? `−${formatMoney(d.outCash)}` : "—"}</td>
@@ -369,7 +386,7 @@ function DayBook({ title, book, txns }: { title: string; book: "CASH" | "BANK"; 
   const inKey = book === "CASH" ? "cashIn" : "bankIn";
   const outKey = book === "CASH" ? "cashOut" : "bankOut";
   const balKey = book === "CASH" ? "cashBalance" : "bankBalance";
-  const rows = txns.filter((t) => t[inKey] > 0 || t[outKey] > 0);
+  const rows = txns.filter((t) => inBook(t, book));
   return (
     <div className="rounded-lg border border-slate-200 bg-white">
       <div className="border-b px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500">
@@ -448,7 +465,7 @@ function BookTable({
             <td className="table-td text-right font-semibold">{formatMoney(opening)}</td>
           </tr>
           {rows.map((t) => {
-            const day = t.date.slice(0, 10);
+            const day = dayOf(t);
             const first = day !== lastDay;
             lastDay = day;
             return (
