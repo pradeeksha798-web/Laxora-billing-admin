@@ -41,6 +41,18 @@ type ReturnDeleteRequest = {
   business?: { name: string } | null;
 };
 
+type CashRequest = {
+  id: string;
+  amount: string;
+  day: string;
+  note?: string | null;
+  // Cash the system has for the start of that day; null if it cannot tell.
+  current: number | null;
+  requestedByName?: string | null;
+  createdAt: string;
+  business?: { name: string } | null;
+};
+
 // Friendly labels for the product fields.
 const LABELS: Record<string, string> = {
   name: "Name",
@@ -67,6 +79,7 @@ export default function ApprovalsPage() {
   const [requests, setRequests] = useState<Request[]>([]);
   const [deleteReqs, setDeleteReqs] = useState<DeleteRequest[]>([]);
   const [returnDeleteReqs, setReturnDeleteReqs] = useState<ReturnDeleteRequest[]>([]);
+  const [cashReqs, setCashReqs] = useState<CashRequest[]>([]);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [busy, setBusy] = useState(false);
   // Approvals follow the sidebar's selected shop — only that shop's pending
@@ -81,16 +94,18 @@ export default function ApprovalsPage() {
 
   async function load() {
     const scope = shopId ? `&businessId=${shopId}` : "";
-    const [r, d, rd] = await Promise.all([
+    const [r, d, rd, c] = await Promise.all([
       api<{ requests: Request[] }>(`/api/admin/change-requests?status=PENDING${scope}`),
       api<{ requests: DeleteRequest[] }>(`/api/admin/delete-requests?status=PENDING${scope}`),
       api<{ requests: ReturnDeleteRequest[] }>(
         `/api/admin/return-delete-requests?status=PENDING${scope}`
       ),
+      api<{ requests: CashRequest[] }>(`/api/admin/cash-requests?status=PENDING${scope}`),
     ]);
     setRequests(r.requests);
     setDeleteReqs(d.requests);
     setReturnDeleteReqs(rd.requests);
+    setCashReqs(c.requests);
   }
 
   // The selected shop's name for the page title.
@@ -137,6 +152,25 @@ export default function ApprovalsPage() {
     setBusy(true);
     try {
       await api(`/api/admin/return-delete-requests/${d.id}/reject`, { method: "POST" });
+      await load();
+    } catch (e) {
+      alert(e instanceof ApiError ? e.message : "Failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reviewCash(c: CashRequest, action: "approve" | "reject") {
+    if (
+      action === "approve" &&
+      !confirm(
+        `Set the cash balance to ${formatMoneySafe(c.amount)} at the start of ${formatDate(c.day)}? The balance is recalculated from there.`
+      )
+    )
+      return;
+    setBusy(true);
+    try {
+      await api(`/api/admin/cash-requests/${c.id}/${action}`, { method: "POST" });
       await load();
     } catch (e) {
       alert(e instanceof ApiError ? e.message : "Failed");
@@ -261,6 +295,81 @@ export default function ApprovalsPage() {
               <tr>
                 <td className="table-td text-gray-400" colSpan={5}>
                   No pending product edits. 🎉
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Cash balance changes */}
+      <h2 className="mb-2 mt-8 text-lg font-bold text-slate-800">Cash Balance Changes</h2>
+      <p className="mb-4 text-sm text-gray-500">
+        A shop wants to change its opening cash. Check the <b>difference</b> against what the system
+        has before you approve. <b>Reject</b> keeps the current balance.
+      </p>
+      <div className="card overflow-x-auto p-0">
+        <table className="w-full">
+          <thead className="bg-gray-50">
+            <tr>
+              <th className="table-th">For the start of</th>
+              <th className="table-th">Shop</th>
+              <th className="table-th text-right">System has</th>
+              <th className="table-th text-right">Requested</th>
+              <th className="table-th text-right">Difference</th>
+              <th className="table-th">Reason</th>
+              <th className="table-th">Requested by</th>
+              <th className="table-th"></th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100">
+            {cashReqs.map((c) => {
+              const diff = c.current === null ? null : Number(c.amount) - c.current;
+              return (
+                <tr key={c.id}>
+                  <td className="table-td whitespace-nowrap font-medium">{formatDate(c.day)}</td>
+                  <td className="table-td text-gray-500">{c.business?.name ?? "—"}</td>
+                  <td className="table-td text-right">
+                    {c.current === null ? "—" : formatMoneySafe(c.current)}
+                  </td>
+                  <td className="table-td text-right font-semibold">{formatMoneySafe(c.amount)}</td>
+                  <td
+                    className={`table-td text-right font-semibold ${
+                      !diff ? "text-gray-400" : diff > 0 ? "text-green-700" : "text-red-600"
+                    }`}
+                  >
+                    {diff === null
+                      ? "—"
+                      : `${diff > 0 ? "+" : diff < 0 ? "−" : ""}${formatMoneySafe(Math.abs(diff))}`}
+                  </td>
+                  <td className="table-td text-gray-500">{c.note || "—"}</td>
+                  <td className="table-td text-gray-500">
+                    {c.requestedByName ?? "—"}
+                    <div className="text-xs text-gray-400">{formatDate(c.createdAt)}</div>
+                  </td>
+                  <td className="table-td whitespace-nowrap text-right">
+                    <button
+                      onClick={() => reviewCash(c, "approve")}
+                      disabled={busy}
+                      className="mr-3 font-medium text-brand hover:underline"
+                    >
+                      Approve
+                    </button>
+                    <button
+                      onClick={() => reviewCash(c, "reject")}
+                      disabled={busy}
+                      className="text-gray-500 hover:underline"
+                    >
+                      Reject
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+            {cashReqs.length === 0 && (
+              <tr>
+                <td className="table-td text-gray-400" colSpan={8}>
+                  No pending cash balance changes. 🎉
                 </td>
               </tr>
             )}
