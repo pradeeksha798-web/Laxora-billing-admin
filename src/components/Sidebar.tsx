@@ -11,6 +11,7 @@ const nav = [
   { href: "/overview", label: "Overview", icon: "📈" },
   { href: "/shops", label: "Shop Details", icon: "🏪" },
   { href: "/reports", label: "Reports", icon: "📊" },
+  { href: "/daily-closing", label: "Daily Closing", icon: "📅" },
   { href: "/approvals", label: "Approvals", icon: "✅" },
   { href: "/shop-logins", label: "Shop Logins", icon: "🔑" },
   { href: "/businesses", label: "Businesses", icon: "🏢" },
